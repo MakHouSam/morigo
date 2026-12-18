@@ -1,0 +1,7 @@
+torch>=2.5
+numpy>=1.26
+tokenizers>=0.20,<1.0
+pytest>=8
+huggingface_hub>=0.25
+pyarrow>=15
+tqdm>=4.66

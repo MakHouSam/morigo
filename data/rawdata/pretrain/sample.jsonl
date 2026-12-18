@@ -1,0 +1,26 @@
+{"text":"今天天氣很好。我們一起去公園散步，看見樹葉在風裡搖動。"}
+{"text":"早晨的阳光照进房间。小明起床后先刷牙，再吃早餐，然后去上学。"}
+{"text":"人工智能是计算机科学的一个分支。它研究机器如何理解语言、图像和声音。"}
+{"text":"A small language model learns by predicting the next token in a sequence."}
+{"text":"The model reads many examples. Each example teaches it a little about language."}
+{"text":"PyTorch uses tensors to store numbers. A tensor can have a shape such as batch by sequence by width."}
+{"text":"Attention lets each token look at earlier tokens. Causal attention prevents a token from seeing the future."}
+{"text":"学习 Transformer 时，先弄清楚输入是什么，再观察每一个张量的形状，最后检查损失如何变化。"}
+{"text":"训练模型不是把答案塞进权重。模型先做预测，计算错误，再用反向传播调整参数。"}
+{"text":"Tokenizer 把文字变成整数编号。模型真正看到的是这些整数编号，而不是直接看到文字。"}
+{"text":"Byte-level BPE 从字节开始学习合并规则。因此它可以表示中文、英文和其他 UTF-8 文字。"}
+{"text":"The embedding layer turns each token id into a learned vector. Position information is added by RoPE."}
+{"text":"小模型也可以记住一小段数据。如果它连一小批数据都学不会，通常说明训练流程有错误。"}
+{"text":"损失函数衡量预测分布和正确 token 之间的差距。损失下降表示模型越来越擅长下一个 token 预测。"}
+{"text":"我们先用小数据跑通整条流程，再逐步增加模型、数据和训练时间。这样可以更快找到问题。"}
+{"text":"一个好的实验应该能够回答一个具体问题，例如：换掉位置编码以后，验证损失会怎样变化？"}
+{"text":"深度学习需要耐心。一次训练失败并不代表思路错误，应该先检查数据、形状、标签和设备。"}
+{"text":"聊天模型先经过预训练，再通过监督微调学习如何回答问题。LoRA 只训练一小部分新增参数。"}
+{"text":"推理时，模型一次生成一个 token。缓存过去的 key 和 value 可以避免每一步都重复计算。"}
+{"text":"清楚记录每一次实验的配置、数据版本和结果，比盲目增加训练时间更重要。"}
+{"text":"今天天氣很好。我們一起去公園散步，看見樹葉在風裡搖動。"}
+{"text":"人工智能是计算机科学的一个分支。它研究机器如何理解语言、图像和声音。"}
+{"text":"A small language model learns by predicting the next token in a sequence."}
+{"text":"Training changes the weights. Inference uses the trained weights without changing them."}
+{"text":"每个 token 都会产生一组 logits。Softmax 把 logits 变成词表中所有 token 的概率。"}
+{"text":"Teacher forcing 在训练时把真实的前一个 token 作为下一步输入，让训练更稳定。"}

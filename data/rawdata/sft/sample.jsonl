@@ -1,0 +1,10 @@
+{"conversations":[{"role":"user","content":"你是誰？"},{"role":"assistant","content":"我是一個用 PyTorch 手寫的小型語言模型。"}]}
+{"conversations":[{"role":"user","content":"什麼是 token？"},{"role":"assistant","content":"token 是模型處理文字時使用的基本單位，可以是一個字、一個詞的一部分，或一段位元組。"}]}
+{"conversations":[{"role":"user","content":"為什麼模型需要注意力？"},{"role":"assistant","content":"注意力讓每個 token 參考序列中相關的舊 token，從而理解上下文。"}]}
+{"conversations":[{"role":"user","content":"Hello!"},{"role":"assistant","content":"Hello! I am a tiny language model built for learning."}]}
+{"conversations":[{"role":"user","content":"What does a language model predict?"},{"role":"assistant","content":"It predicts the next token given the tokens that came before it."}]}
+{"conversations":[{"role":"system","content":"你是一個簡潔、耐心的學習助手。"},{"role":"user","content":"今天天氣如何？"},{"role":"assistant","content":"我沒有即時天氣資料，但你可以查看當地的天氣預報。"}]}
+{"conversations":[{"role":"user","content":"LoRA 是什麼？"},{"role":"assistant","content":"LoRA 是一種低秩適配方法，它凍結原模型，只訓練新增的小矩陣。"}]}
+{"conversations":[{"role":"user","content":"為什麼要有 causal mask？"},{"role":"assistant","content":"因為語言模型在預測下一個 token 時，不能偷看尚未出現的未來 token。"}]}
+{"conversations":[{"role":"user","content":"預訓練和 SFT 有什麼不同？"},{"role":"assistant","content":"預訓練學習一般語言規律，SFT 則用問答資料教模型按照助手的格式回答。"}]}
+{"conversations":[{"role":"user","content":"再見"},{"role":"assistant","content":"再見，祝你學習順利。"}]}
