@@ -44,7 +44,7 @@ from trainer_utils import (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/tiny_32m.json")
+    parser.add_argument("--config", default="configs/morigo_tiny_32m.json")
     parser.add_argument(
         "--data-dir",
         default="data/tokenized/pretrain",

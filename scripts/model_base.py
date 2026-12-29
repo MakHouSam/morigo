@@ -295,19 +295,73 @@ class BaseModel(nn.Module):
 
     def _build_attention_mask(self, attention_mask, query_len, total_len, past_len, device, batch_size):
         """Return (bool mask [B, 1, L, T], key padding [B, T]).
-
+    
         attention_mask is a key-padding mask: 1/0 or bool, shape [B, T].
+        For example:
+            attention_mask = torch.tensor([
+                [0, 1, 1, 1, 1, 1],   # sample 0: position 0 is PAD
+                [1, 1, 1, 0, 0, 0],   # sample 1: positions 3~5 are PAD
+            ])  # shape [2, 6]
+    
         With a cache it may also be [B, L] (current step only); past keys are
         then treated as valid.
+    
+        ------------------------------------------------------------------
+        Relationship between the three lengths:
+            total_len = past_len + query_len
+            query_len = total_len - past_len
+    
+            |<------------- total_len = 6 ------------>|
+            |<-- past_len = 2 -->|<-- query_len = 4 -->|
+                past tokens          current query tokens
+                already in KV cache  (new input at this step)
+    
+        total_len : full sequence length = total number of keys
+                    (also the upper bound of query_positions)
+        past_len  : length already stored in the KV cache; not recomputed,
+                    but its keys must still be attendable
+        query_len : number of queries computed at this step
+                    = total_len - past_len
+    
+        NOTE: query_positions is NOT sized by query_len. It is built with
+              arange(past_len, total_len), whose length is naturally
+              total_len - past_len. query_len is only used in the check
+              for "caller passes only the current-query mask when using cache".
+        ------------------------------------------------------------------
+    
+        Example setup (used throughout the comments below):
+            past_len   = 2
+            query_len  = 4          # = total_len - past_len
+            total_len  = 6
+            batch_size = 2
+            attention_mask = [[0, 1, 1, 1, 1, 1],   # sample 0: key 0 is PAD
+                              [1, 1, 1, 0, 0, 0]]   # sample 1: keys 3,4,5 are PAD
         """
+        # --------------------------------------------------------------
+        # 1) Convert attention_mask into key_padding [B, T] bool
+        #    True  = real token (attendable)
+        #    False = PAD
+        # --------------------------------------------------------------
         if attention_mask is None:
+            # No mask passed -> everything is valid
             key_padding = torch.ones((batch_size, total_len), dtype=torch.bool, device=device)
         else:
             if attention_mask.ndim != 2:
                 raise ValueError("attention_mask must be 2D [batch, seq_len]")
             if attention_mask.shape[0] != batch_size:
                 raise ValueError("attention_mask batch size does not match input_ids")
+    
+            # 0/1 or bool -> bool: non-zero => True (valid), zero => False (PAD)
+            # Example:
+            #   [[0,1,1,1,1,1],
+            #    [1,1,1,0,0,0]]
+            # -> [[F,T,T,T,T,T],
+            #     [T,T,T,F,F,F]]
             key_padding = attention_mask.to(device=device) > 0
+    
+            # With a cache, the caller may pass only the current-query mask [B, L].
+            # In that case, pad the past part with all True (past keys are valid
+            # by default) and concatenate to form [B, T].
             if key_padding.shape[1] != total_len:
                 if past_len > 0 and key_padding.shape[1] == query_len:
                     past_padding = torch.ones((batch_size, past_len), dtype=torch.bool, device=device)
@@ -317,15 +371,109 @@ class BaseModel(nn.Module):
                         "attention_mask length must equal the full sequence length, "
                         "or the current query length when using cache"
                     )
-
+    
+        # --------------------------------------------------------------
+        # 2) Build absolute positions
+        #    query uses [past_len, total_len), key uses [0, total_len)
+        #
+        #    Why does query start at past_len (not 0)?
+        #      When using a cache, K/V for positions 0..past_len-1 are already
+        #      cached, and the new tokens occupy positions past_len..total_len-1
+        #      in the full sequence. The causal comparison must use absolute
+        #      positions to stay aligned. Using arange(0, query_len) would
+        #      misalign against key positions and break the causal structure.
+        # --------------------------------------------------------------
+        # Example: arange(2, 6) -> [2,3,4,5], then [:, None] -> column [4, 1]
+        #   query_positions =
+        #   [[2],
+        #    [3],
+        #    [4],
+        #    [5]]
         query_positions = torch.arange(past_len, total_len, device=device)[:, None]
+    
+        # Example: arange(6) -> [0,1,2,3,4,5], then [None, :] -> row [1, 6]
+        #   key_positions = [[0, 1, 2, 3, 4, 5]]
         key_positions = torch.arange(total_len, device=device)[None, :]
-        mask = (key_positions <= query_positions)[None, None] & key_padding[:, None, None, :]
-
-        # A fully masked row makes SDPA's softmax all -inf -> NaN. This happens
-        # for left-padded query positions, so let those rows see every key
-        # (their outputs are padding and never reach the loss).
+    
+        # --------------------------------------------------------------
+        # 3) Causal condition: key_pos <= query_pos
+        #    Broadcast [4,1] vs [1,6] -> [4,6]
+        #    (rows = query positions, cols = key positions)
+        #
+        #    Example:
+        #        key0  key1  key2  key3  key4  key5
+        # q2:     T     T     T     F     F     F
+        # q3:     T     T     T     T     F     F
+        # q4:     T     T     T     T     T     F
+        # q5:     T     T     T     T     T     T
+        #
+        #    Note: only 4 rows (there are only 4 queries), not 6.
+        # --------------------------------------------------------------
+        causal_mask = key_positions <= query_positions  # [4, 6]
+    
+        # --------------------------------------------------------------
+        # 4) Combine causal mask and padding mask
+        #    causal_mask[None, None]             : [1, 1, 4, 6]
+        #    key_padding[:, None, None, :]       : [2, 1, 1, 6]
+        #    broadcast result -> [2, 1, 4, 6]
+        #
+        #    mask[b, 0, i, j] = (key_pos[j] <= query_pos[i]) AND key_padding[b, j]
+        #    i.e. query i may only attend to key j that is
+        #         "not PAD and not in the future".
+        #
+        # Example, sample 0 (key 0 is PAD):
+        #        key0  key1  key2  key3  key4  key5
+        # q2:     F     T     T     F     F     F   # causal allows 0,1,2; key0 is PAD
+        # q3:     F     T     T     T     F     F
+        # q4:     F     T     T     T     T     F
+        # q5:     F     T     T     T     T     T
+        #
+        # Example, sample 1 (keys 3,4,5 are PAD):
+        #        key0  key1  key2  key3  key4  key5
+        # q2:     T     T     T     F     F     F
+        # q3:     T     T     T     F     F     F
+        # q4:     T     T     T     F     F     F
+        # q5:     T     T     T     F     F     F
+        #   (sample 1's valid keys are only 0,1,2, and q2..q5 all include
+        #    0,1,2 within their causal range)
+        # --------------------------------------------------------------
+        mask = causal_mask[None, None] & key_padding[:, None, None, :]  # [B, 1, L, T]
+    
+        # --------------------------------------------------------------
+        # 5) safe_mask: fix query rows that are entirely False
+        #
+        #    Why is it needed?
+        #      SDPA / softmax adds -inf to masked positions.
+        #      If an entire row is -inf, the softmax denominator is 0
+        #      -> 0/0 = NaN, and NaN corrupts gradients, crashing training.
+        #
+        #    mask.any(dim=-1, keepdim=True) : [B, 1, L, 1]
+        #      True if the row has at least one True; False if the row is all False
+        #    ~(...) : True means "this row is all False"
+        #    mask | that : turn all-False rows into all-True
+        #
+        #    When does a row become all False?
+        #      For left-padded query positions.
+        #      Example: attention_mask = [[0,0,0,1,1,1]], past_len=0
+        #          q0 can only see key0, but key0 is PAD -> all False
+        #          q1 can see key0,1, both PAD -> all False
+        #          q2 can see key0,1,2, all PAD -> all False
+        #      After patching, q0..q2 can see every key, so the values are defined.
+        #
+        #    Why is it safe to patch?
+        #      These query positions are PAD; their hidden states never enter
+        #      the loss. Even if written into the KV cache, real queries will
+        #      block them via key_padding, so they are never actually used.
+        #      This is a pure numerical-safety patch and does not affect
+        #      valid tokens' results.
+        #
+        #    In this example (past_len=2, attention_mask above):
+        #      sample 0: every row has key1/key2 True
+        #      sample 1: every row has key0,1,2 True
+        #      -> safe_mask changes nothing
+        # --------------------------------------------------------------
         mask = mask | (~mask.any(dim=-1, keepdim=True))
+    
         return mask, key_padding
 
     def forward(self, input_ids, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False):
@@ -364,6 +512,17 @@ class BaseModel(nn.Module):
         if position_ids is None:
             # cumsum of the padding mask gives 0, 1, 2, ... for real tokens and
             # keeps left-padded positions at 0 (they never reach the loss).
+            # input_ids      = [t0, t1, t2, t3, t4, PAD, PAD, ..., PAD]
+            # key_padding    = [T, T, T, T, T, F, F, ..., F]
+            # cumsum(dim=-1) = [1, 2, 3, 4, 5, 5, 5, ..., 5]
+            # cumsum - 1     = [0, 1, 2, 3, 4, 4, 4, ..., 4]
+            # clamp(min=0)   = [0, 1, 2, 3, 4, 4, 4, ..., 4], avoid negative value during left padding
+            
+            # key_padding = [False, False, True, True, True]
+            # .long()     = [0,     0,     1,    1,    1]
+            # cumsum      = [0,     0,     1,    2,    3]
+            # cumsum - 1  = [-1,    -1,    0,    1,    2]
+            # clamp(min=0)= [0,     0,     0,    1,    2]
             position_ids = (key_padding.long().cumsum(dim=-1) - 1)[:, past_len:].clamp(min=0)
         else:
             if tuple(position_ids.shape) != (batch_size, query_len):
@@ -375,6 +534,25 @@ class BaseModel(nn.Module):
         cos = rope_cos[position_ids].to(dtype=hidden.dtype)   # [B, L, HD]
         sin = rope_sin[position_ids].to(dtype=hidden.dtype)   # [B, L, HD]
 
+        # --------------------------------------------------------------
+        # presents: KV cache for this forward pass.
+        #   - None when use_cache=False (typical training, saves memory).
+        #   - Otherwise a list of length n_layers; each element is (k, v)
+        #     with shape [B, K, total_len, HD], where
+        #         B         = batch size
+        #         K         = num_kv_heads (== num_heads for MHA; smaller for GQA)
+        #         total_len = past_len + query_len
+        #         HD        = head_dim
+        #
+        # Example: past_len=5, next step query_len=4
+        #   -> total_len = 9
+        #   -> every layer's (k, v) in the returned presents is [B, K, 9, HD]
+        #   -> this becomes next step's past_key_values, so
+        #      past_len = past_key_values[0][0].shape[2] = 9
+        #
+        # Note: "layer" and "step" are different axes. All n_layers grow in
+        # parallel within one step (5 -> 9); layers are not chained together.
+        # --------------------------------------------------------------
         presents = [] if use_cache else None
         for index, layer in enumerate(self.layers):
             layer_past = None if past_key_values is None else past_key_values[index]
@@ -391,6 +569,9 @@ class BaseModel(nn.Module):
             if presents is not None:
                 presents.append(present)
 
+        # hidden:   [B, query_len, D] after final RMSNorm (feed into lm_head)
+        # presents: list of (k, v) per layer, each [B, K, total_len, HD],
+        #           or None when use_cache=False
         return self.norm(hidden), presents
 
 
@@ -437,18 +618,18 @@ class BaseForCausalLM(nn.Module):
             past_key_values=past_key_values,
             use_cache=use_cache,
         )
-        logits = self.lm_head(hidden)
+        logits = self.lm_head(hidden) # [B, L, V]
         loss = None
 
         if labels is not None:
             if labels.shape != input_ids.shape:
                 raise ValueError("labels must have the same shape as input_ids")
-            shift_logits = logits[:, :-1, :].contiguous()
-            shift_labels = labels[:, 1:].contiguous()
+            shift_logits = logits[:, :-1, :].contiguous() # [B, L-1, V]
+            shift_labels = labels[:, 1:].contiguous() # [B, L-1]
             if (shift_labels != -100).any():
                 loss = F.cross_entropy(
-                    shift_logits.view(-1, self.config.vocab_size),
-                    shift_labels.view(-1),
+                    shift_logits.view(-1, self.config.vocab_size), # [B*(L-1), V]
+                    shift_labels.view(-1), # [B*(L-1)]
                     ignore_index=-100,
                 )
             else:
